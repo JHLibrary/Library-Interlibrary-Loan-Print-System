@@ -80,6 +80,10 @@ CREATE POLICY "Public read libraries"
   ON libraries FOR SELECT
   USING (true);
 
+-- 2026년 이후 새로 만든 Supabase 프로젝트는 사이트 키(anon)에 표 읽기 권한을 자동으로 주지 않는다.
+-- 이 줄이 없으면 사이트가 도서관 목록(색·표시명)을 못 불러온다. 읽기 권한만 준다.
+GRANT SELECT ON libraries TO anon, authenticated;
+
 -- INSERT/UPDATE/DELETE 정책은 만들지 않는다 → anon/authenticated 직접 쓰기 전면 차단.
 -- (쓰기는 아래 SECURITY DEFINER 함수를 통해서만 수행)
 
