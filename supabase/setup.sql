@@ -1,28 +1,49 @@
 -- ============================================================================
--- 보안 강화 마이그레이션
+-- 상호대차 간지출력 — Supabase 설치 스크립트 (이 파일 하나만 실행하면 됩니다)
 -- ----------------------------------------------------------------------------
--- 목적: 기존에는 libraries 테이블의 INSERT/UPDATE/DELETE가 anon(익명) 키로
---       누구나 가능했다(RLS가 USING(true)). anon 키는 프론트엔드 번들에
---       그대로 노출되므로, 사실상 아무나 데이터를 조작할 수 있었다.
+-- 실행 방법: Supabase 대시보드 > SQL Editor > 이 파일 내용을 전부 붙여넣고 Run
 --
--- 방식: 읽기(SELECT)만 공개로 두고, 쓰기는 전부 차단한다.
---       쓰기는 PIN을 인자로 받아 "DB 안에서" 검증하는 SECURITY DEFINER 함수를
---       통해서만 수행한다. PIN은 클라이언트가 아니라 서버(DB)에서 대조되므로
---       anon 키만으로는 데이터를 변경할 수 없다.
+-- 여러 번 실행해도 안전합니다(이미 있는 테이블·데이터·PIN은 그대로 둡니다).
 --
--- 실행: Supabase 대시보드 > SQL Editor 에서 "이 파일 전체"를 붙여넣고 실행하세요.
---       (테이블이 없다면 supabase-schema.sql 로 먼저 테이블을 만든 뒤 실행)
---
---       이 스크립트는 멱등(idempotent)합니다 — 여러 번 실행해도 에러 없이
---       동일한 결과가 됩니다. 이전에 일부만 실행돼 에러가 났더라도,
---       이 파일 전체를 다시 한 번 실행하면 깔끔하게 정리됩니다.
---
--- 주의: 옛 supabase-schema.sql 하단의 "Anyone can insert/update/delete" 정책과는
---       충돌하지 않습니다. 이 파일이 해당 정책을 DROP 후 재구성하기 때문입니다.
+-- 보안 구조
+--   - libraries(도서관 목록): 누구나 읽기만 가능, 직접 쓰기는 막혀 있음
+--   - 쓰기(추가·수정·삭제): 관리자 PIN을 DB 안에서 확인하는 함수로만 가능
+--   - app_config(PIN 보관): 브라우저에서 읽을 수 없음
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
--- 1) 관리자 PIN 저장용 설정 테이블
+-- 1) 도서관 목록 테이블 + 광진구 도서관 기본 데이터
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS libraries (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,          -- 엑셀에 표시되는 원본 도서관명
+  display_name TEXT NOT NULL,          -- 카드에 표시될 짧은 이름
+  color TEXT NOT NULL DEFAULT '#6366F1', -- 배지 색상 (HEX)
+  type TEXT NOT NULL DEFAULT 'general' CHECK (type IN ('general', 'smart')),
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+INSERT INTO libraries (name, display_name, color, type, sort_order) VALUES
+  ('광진정보도서관', '광진정보도서관', '#044984', 'general', 0),
+  ('자양한강도서관', '한강도서관', '#e8630f', 'general', 1),
+  ('중곡문화체육센터도서관', '중곡도서관', '#406d0f', 'general', 2),
+  ('자양제4동도서관', '자양4동도서관', '#d9c000', 'general', 3),
+  ('구의제3동도서관', '구의3동도서관', '#6969be', 'general', 4),
+  ('군자동도서관', '군자동도서관', '#e591ab', 'general', 5),
+  ('아차산숲속도서관', '아차산숲속', '#487497', 'general', 6),
+  ('광진어린이영어도서관', '어린이영어', '#e84b4b', 'general', 7),
+  ('군자역스마트도서관', '군자역 스마트', '#8bbeeb', 'smart', 8),
+  ('중곡스마트도서관', '중곡 스마트', '#abe46e', 'smart', 9),
+  ('구의역스마트도서관', '구의역 스마트', '#8bbeeb', 'smart', 10),
+  ('광진구민체육센터스마트도서관', '구민체육센터 스마트', '#8bbeeb', 'smart', 11),
+  ('광진문화예술회관스마트도서관', '문화예술회관 스마트', '#f4ac80', 'smart', 12),
+  ('어린이대공원역스마트도서관', '어린이대공원 스마트', '#f4ac80', 'smart', 13),
+  ('아차산역스마트도서관', '아차산역 스마트', '#abe46e', 'smart', 14)
+ON CONFLICT (name) DO NOTHING;
+
+-- ----------------------------------------------------------------------------
+-- 2) 관리자 PIN 저장용 설정 테이블
 --    - 프론트엔드 번들에 PIN을 넣지 않고 DB에만 보관한다.
 --    - RLS로 SELECT/쓰기를 모두 막아, anon 키로는 값을 읽을 수도 없다.
 -- ----------------------------------------------------------------------------
@@ -35,17 +56,18 @@ ALTER TABLE app_config ENABLE ROW LEVEL SECURITY;
 -- 정책을 하나도 만들지 않으면 anon/authenticated 는 접근 불가(기본 거부).
 -- SECURITY DEFINER 함수만 소유자 권한으로 이 테이블을 읽는다.
 
--- 초기 PIN 설정 (기존 기본값 1234와 동일하게 두되, 배포 후 반드시 변경 권장)
+-- 처음 PIN은 1234 — 설치가 끝나면 이 파일 맨 아래 방법으로 반드시 바꾸세요.
+-- (이미 PIN이 있으면 건드리지 않습니다)
 INSERT INTO app_config (key, value)
 VALUES ('admin_pin', '1234')
 ON CONFLICT (key) DO NOTHING;
 
 -- ----------------------------------------------------------------------------
--- 2) libraries 테이블 RLS 재설정: 읽기만 공개, 쓰기는 차단
+-- 3) libraries 테이블 RLS 재설정: 읽기만 공개, 쓰기는 차단
 -- ----------------------------------------------------------------------------
 ALTER TABLE libraries ENABLE ROW LEVEL SECURITY;
 
--- 기존의 개방형 정책 제거
+-- 예전 버전이 만든 "누구나 쓰기" 정책이 남아 있으면 지운다
 DROP POLICY IF EXISTS "Anyone can read libraries" ON libraries;
 DROP POLICY IF EXISTS "Anyone can insert libraries" ON libraries;
 DROP POLICY IF EXISTS "Anyone can update libraries" ON libraries;
@@ -62,7 +84,7 @@ CREATE POLICY "Public read libraries"
 -- (쓰기는 아래 SECURITY DEFINER 함수를 통해서만 수행)
 
 -- ----------------------------------------------------------------------------
--- 3) PIN 검증 헬퍼 (내부용)
+-- 4) PIN 검증 함수 (관리자 로그인과 아래 쓰기 함수에서 사용)
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION verify_admin_pin(p_pin TEXT)
 RETURNS BOOLEAN
@@ -79,10 +101,10 @@ END;
 $$;
 
 -- ----------------------------------------------------------------------------
--- 4) 쓰기 함수들 (PIN 검증 후에만 동작)
+-- 5) 쓰기 함수들 (PIN 검증 후에만 동작)
 -- ----------------------------------------------------------------------------
 
--- 4-1) 도서관 추가
+-- 5-1) 도서관 추가
 CREATE OR REPLACE FUNCTION admin_add_library(
   p_pin TEXT,
   p_name TEXT,
@@ -111,7 +133,7 @@ BEGIN
 END;
 $$;
 
--- 4-2) 도서관 수정 (표시명/색상)
+-- 5-2) 도서관 수정 (표시명/색상)
 CREATE OR REPLACE FUNCTION admin_update_library(
   p_pin TEXT,
   p_id UUID,
@@ -139,7 +161,7 @@ BEGIN
 END;
 $$;
 
--- 4-3) 도서관 삭제
+-- 5-3) 도서관 삭제
 CREATE OR REPLACE FUNCTION admin_delete_library(
   p_pin TEXT,
   p_id UUID
@@ -159,7 +181,7 @@ END;
 $$;
 
 -- ----------------------------------------------------------------------------
--- 5) 권한 정리
+-- 6) 권한 정리
 --    - anon/authenticated 는 쓰기 함수와 PIN 검증 함수만 실행 가능.
 --    - app_config 테이블에는 직접 접근 불가(함수 내부에서만 사용).
 -- ----------------------------------------------------------------------------
@@ -170,7 +192,7 @@ GRANT EXECUTE ON FUNCTION admin_add_library(TEXT, TEXT, TEXT, TEXT, TEXT, INTEGE
 GRANT EXECUTE ON FUNCTION admin_update_library(TEXT, UUID, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION admin_delete_library(TEXT, UUID) TO anon, authenticated;
 
--- ----------------------------------------------------------------------------
--- PIN 변경 방법 (SQL Editor에서 실행):
---   UPDATE app_config SET value = '새로운핀' WHERE key = 'admin_pin';
--- ----------------------------------------------------------------------------
+-- ============================================================================
+-- 관리자 PIN 바꾸기 (설치 후 꼭 한 번 실행, 숫자 12자리까지)
+--   UPDATE app_config SET value = '새PIN' WHERE key = 'admin_pin';
+-- ============================================================================
