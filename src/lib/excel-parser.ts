@@ -1,15 +1,16 @@
-import * as XLSX from 'xlsx'
 import type { LoanRecord } from '@/types/loan'
 import { normalizeLibraryName } from '@/lib/library-utils'
 
 /**
  * 엑셀 파일 버퍼를 파싱하여 LoanRecord 배열로 변환
  *
- * - 첫 10행 내에서 헤더 자동 감지
+ * - 엑셀 라이브러리(xlsx)는 용량이 커서 파일을 올릴 때만 불러온다
+ * - 첫 15행 내에서 헤더 자동 감지
  * - 컬럼명 부분 매칭 (띄어쓰기, 변형 대응)
  * - 중간 빈 행 건너뛰기
  */
-export function parseExcel(buffer: ArrayBuffer): LoanRecord[] {
+export async function parseExcel(buffer: ArrayBuffer): Promise<LoanRecord[]> {
+  const XLSX = await import('xlsx')
   const workbook = XLSX.read(buffer, { type: 'array' })
   const sheet = workbook.Sheets[workbook.SheetNames[0]]
   const raw = XLSX.utils.sheet_to_json<string[]>(sheet, { header: 1, defval: '' }) as string[][]

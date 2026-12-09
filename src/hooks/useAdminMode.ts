@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { supabase } from '@/lib/supabase'
+import { verifyAdminPin } from '@/lib/library-api'
 
+// 관리자 화면 여는 방법: 3초 안에 Shift 키를 5번 누르기
 const SHIFT_COUNT_REQUIRED = 5
 const SHIFT_TIMEOUT_MS = 3000
 
@@ -41,16 +42,12 @@ export function useAdminMode() {
   // PIN 검증은 DB(verify_admin_pin RPC)에서 수행한다.
   // 성공 시 PIN을 메모리에 보관해 이후 쓰기 RPC에 사용한다.
   const verifyPin = async (pin: string): Promise<boolean> => {
-    try {
-      const { data, error } = await supabase.rpc('verify_admin_pin', { p_pin: pin })
-      if (error || data !== true) return false
-      setAdminPin(pin)
-      setIsAdmin(true)
-      setShowPinDialog(false)
-      return true
-    } catch {
-      return false
-    }
+    const ok = await verifyAdminPin(pin)
+    if (!ok) return false
+    setAdminPin(pin)
+    setIsAdmin(true)
+    setShowPinDialog(false)
+    return true
   }
 
   const exitAdmin = () => {

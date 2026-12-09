@@ -1,5 +1,8 @@
 import { useState, useRef, useEffect } from 'react'
 
+/** 관리자 PIN 최대 길이 — DB에 저장한 PIN이 이보다 길면 입력할 수 없다 */
+const MAX_PIN_LENGTH = 12
+
 interface PinDialogProps {
   onVerify: (pin: string) => Promise<boolean>
   onClose: () => void
@@ -42,7 +45,7 @@ export function PinDialog({ onVerify, onClose }: PinDialogProps) {
             ref={inputRef}
             type="password"
             inputMode="numeric"
-            maxLength={4}
+            maxLength={MAX_PIN_LENGTH}
             value={pin}
             onChange={(e) => { setPin(e.target.value); setError(false) }}
             placeholder="PIN 입력"

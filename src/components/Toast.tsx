@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
 interface ToastProps {
   message: string
@@ -9,11 +9,15 @@ interface ToastProps {
 }
 
 export function Toast({ message, type, onClose, actionLabel, onAction }: ToastProps) {
+  // 부모가 다시 그려져 onClose가 새 함수가 돼도 타이머가 처음부터 다시 시작되지 않도록 ref로 보관
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+
   useEffect(() => {
     // 실행 취소 버튼이 있으면 조금 더 오래 표시
-    const timer = setTimeout(onClose, actionLabel ? 4000 : 2500)
+    const timer = setTimeout(() => onCloseRef.current(), actionLabel ? 4000 : 2500)
     return () => clearTimeout(timer)
-  }, [onClose, actionLabel])
+  }, [actionLabel])
 
   const bg = type === 'success' ? '#10B981' : '#EF4444'
 
@@ -25,9 +29,7 @@ export function Toast({ message, type, onClose, actionLabel, onAction }: ToastPr
       <span>{message}</span>
       {actionLabel && onAction && (
         <button
-          onClick={() => {
-            onAction()
-          }}
+          onClick={onAction}
           className="font-bold underline underline-offset-2 hover:opacity-80 transition-opacity"
           style={{ marginLeft: '0.25rem' }}
         >

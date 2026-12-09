@@ -1,5 +1,6 @@
-import { useState, useEffect, useCallback } from 'react'
-import { supabase, type LibraryRow } from '@/lib/supabase'
+import { useState, useEffect, useCallback, type FormEvent } from 'react'
+import type { LibraryRow, LibraryType } from '@/lib/supabase'
+import { fetchLibraries, addLibrary, updateLibrary, deleteLibrary } from '@/lib/library-api'
 import { ColorPicker } from '@/components/ColorPicker'
 import { Toast } from '@/components/Toast'
 
@@ -9,94 +10,78 @@ interface AdminPanelProps {
   onUpdate: () => void
 }
 
+/** 새 도서관 추가 폼의 기본 색상 */
+const DEFAULT_NEW_COLOR = '#044984'
+
 export function AdminPanel({ pin, onExit, onUpdate }: AdminPanelProps) {
   const [libraries, setLibraries] = useState<LibraryRow[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null)
+  const [toast, setToast] = useState<{ id: number; message: string; type: 'success' | 'error' } | null>(null)
 
   const showToast = useCallback((message: string, type: 'success' | 'error') => {
-    setToast({ message, type })
+    setToast({ id: Date.now(), message, type })
   }, [])
 
   // 새 도서관 추가 폼
   const [newName, setNewName] = useState('')
   const [newDisplayName, setNewDisplayName] = useState('')
-  const [newColor, setNewColor] = useState('#044984')
-  const [newType, setNewType] = useState<'general' | 'smart'>('general')
+  const [newColor, setNewColor] = useState(DEFAULT_NEW_COLOR)
+  const [newType, setNewType] = useState<LibraryType>('general')
 
   // 편집 중인 항목
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDisplayName, setEditDisplayName] = useState('')
   const [editColor, setEditColor] = useState('')
 
-  useEffect(() => {
-    fetchLibraries()
+  const reload = useCallback(async () => {
+    setLoading(true)
+    const rows = await fetchLibraries()
+    if (rows) setLibraries(rows)
+    setLoading(false)
   }, [])
 
-  const fetchLibraries = async () => {
-    setLoading(true)
-    const { data, error } = await supabase
-      .from('libraries')
-      .select('*')
-      .order('sort_order', { ascending: true })
-      .order('created_at', { ascending: true })
+  useEffect(() => {
+    reload()
+  }, [reload])
 
-    if (!error && data) {
-      setLibraries(data)
+  /** 쓰기 결과 처리: 실패면 오류 알림, 성공이면 목록·카드 갱신 후 성공 알림 */
+  const afterWrite = async (errorMessage: string | null, successMessage: string): Promise<boolean> => {
+    if (errorMessage) {
+      showToast(errorMessage, 'error')
+      return false
     }
-    setLoading(false)
+    await reload()
+    onUpdate()
+    showToast(successMessage, 'success')
+    return true
   }
 
-  const handleAdd = async (e: React.FormEvent) => {
+  const handleAdd = async (e: FormEvent) => {
     e.preventDefault()
-    if (!newName.trim()) return
+    const name = newName.trim()
+    if (!name) return
 
     setSaving(true)
-    // 쓰기는 PIN을 DB에서 검증하는 RPC를 통해서만 수행 (anon 키 직접 쓰기 차단)
-    const { error } = await supabase.rpc('admin_add_library', {
-      p_pin: pin,
-      p_name: newName.trim(),
-      p_display_name: newDisplayName.trim() || newName.trim(),
-      p_color: newColor,
-      p_type: newType,
-      p_sort_order: libraries.length,
+    const error = await addLibrary(pin, {
+      name,
+      displayName: newDisplayName.trim() || name,
+      color: newColor,
+      type: newType,
+      sortOrder: libraries.length,
     })
-
-    if (error) {
-      const msg =
-        error.code === '28000'
-          ? 'PIN 인증이 만료되었습니다. 다시 로그인해 주세요.'
-          : error.code === '23505'
-            ? '이미 등록된 도서관명입니다'
-            : '추가 실패: ' + error.message
-      showToast(msg, 'error')
-    } else {
+    if (await afterWrite(error, '도서관이 추가되었습니다')) {
       setNewName('')
       setNewDisplayName('')
-      setNewColor('#044984')
+      setNewColor(DEFAULT_NEW_COLOR)
       setNewType('general')
-      await fetchLibraries()
-      onUpdate()
-      showToast('도서관이 추가되었습니다', 'success')
     }
     setSaving(false)
   }
 
   const handleDelete = async (id: string, name: string) => {
     if (!confirm(`"${name}" 도서관을 삭제하시겠습니까?`)) return
-
-    const { error } = await supabase.rpc('admin_delete_library', { p_pin: pin, p_id: id })
-    if (error) {
-      showToast(
-        error.code === '28000' ? 'PIN 인증이 만료되었습니다. 다시 로그인해 주세요.' : '삭제 실패: ' + error.message,
-        'error'
-      )
-    } else {
-      await fetchLibraries()
-      onUpdate()
-      showToast('삭제되었습니다', 'success')
-    }
+    await afterWrite(await deleteLibrary(pin, id), '삭제되었습니다')
   }
 
   const startEdit = (lib: LibraryRow) => {
@@ -107,26 +92,9 @@ export function AdminPanel({ pin, onExit, onUpdate }: AdminPanelProps) {
 
   const handleSaveEdit = async () => {
     if (!editingId) return
-
     setSaving(true)
-    const { error } = await supabase.rpc('admin_update_library', {
-      p_pin: pin,
-      p_id: editingId,
-      p_display_name: editDisplayName,
-      p_color: editColor,
-    })
-
-    if (error) {
-      showToast(
-        error.code === '28000' ? 'PIN 인증이 만료되었습니다. 다시 로그인해 주세요.' : '저장 실패: ' + error.message,
-        'error'
-      )
-    } else {
-      setEditingId(null)
-      await fetchLibraries()
-      onUpdate()
-      showToast('변경사항이 저장되었습니다', 'success')
-    }
+    const error = await updateLibrary(pin, editingId, editDisplayName, editColor)
+    if (await afterWrite(error, '변경사항이 저장되었습니다')) setEditingId(null)
     setSaving(false)
   }
 
@@ -173,7 +141,7 @@ export function AdminPanel({ pin, onExit, onUpdate }: AdminPanelProps) {
             <div className="flex items-center gap-4">
               <select
                 value={newType}
-                onChange={(e) => setNewType(e.target.value as 'general' | 'smart')}
+                onChange={(e) => setNewType(e.target.value as LibraryType)}
                 className="px-3 py-2.5 border border-gray-200 rounded-xl focus:outline-none focus:border-blue-500 text-sm"
               >
                 <option value="general">일반 도서관</option>
@@ -294,7 +262,7 @@ export function AdminPanel({ pin, onExit, onUpdate }: AdminPanelProps) {
         </div>
       </div>
 
-      {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
+      {toast && <Toast key={toast.id} message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
     </div>
   )
 }

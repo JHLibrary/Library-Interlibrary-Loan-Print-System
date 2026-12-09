@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useEffect, useState } from 'react'
 import {
   DndContext,
   DragOverlay,
@@ -10,12 +10,7 @@ import {
   type DragStartEvent,
   type DragEndEvent,
 } from '@dnd-kit/core'
-import {
-  SortableContext,
-  sortableKeyboardCoordinates,
-  rectSortingStrategy,
-  arrayMove,
-} from '@dnd-kit/sortable'
+import { SortableContext, sortableKeyboardCoordinates, rectSortingStrategy } from '@dnd-kit/sortable'
 import { Header } from '@/components/Header'
 import { DropZone } from '@/components/DropZone'
 import { A4Page } from '@/components/A4Page'
@@ -25,78 +20,41 @@ import { PinDialog } from '@/components/PinDialog'
 import { AdminPanel } from '@/components/AdminPanel'
 import { FloatingPrintButton } from '@/components/FloatingPrintButton'
 import { Toast } from '@/components/Toast'
-import { parseExcel } from '@/lib/excel-parser'
-import { sortByCallNumber } from '@/lib/call-number-sort'
 import { loadLibraries, invalidateCache } from '@/lib/library-utils'
 import { useAdminMode } from '@/hooks/useAdminMode'
-import { CARDS_PER_PAGE } from '@/lib/layout'
-import type { LoanRecord } from '@/types/loan'
+import { useLoanRecords } from '@/hooks/useLoanRecords'
+
+/** 다음 화면 그리기가 두 번 지난 뒤 실행 — 카드가 나타나는 애니메이션이 보이도록 */
+const afterNextPaint = (fn: () => void) => requestAnimationFrame(() => requestAnimationFrame(fn))
 
 export default function App() {
-  // 원본(청구기호 정렬) — 정렬 초기화 시 복원용
-  const [sortedRecords, setSortedRecords] = useState<LoanRecord[]>([])
-  // 편집용 순서 — 화면/인쇄에 실제 사용
-  const [records, setRecords] = useState<LoanRecord[]>([])
-  const [filename, setFilename] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [visible, setVisible] = useState(false)
-
-  // 드래그 중인 카드
-  const [activeId, setActiveId] = useState<string | null>(null)
-  // 삭제 실행 취소용 임시 보관 (삭제된 레코드 + 원래 위치)
-  const deletedRef = useRef<{ record: LoanRecord; index: number } | null>(null)
-  const [undoToast, setUndoToast] = useState(false)
-
+  const loans = useLoanRecords()
   const { isAdmin, adminPin, showPinDialog, verifyPin, exitAdmin, closePinDialog } = useAdminMode()
+
+  // A4 페이지 나타나기 애니메이션 상태
+  const [visible, setVisible] = useState(false)
+  // 드래그 중인 카드 id
+  const [activeId, setActiveId] = useState<string | null>(null)
 
   const sensors = useSensors(
     // 8px 이상 움직여야 드래그 시작 — 클릭(삭제 버튼 등)과 구분
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   )
 
-  // 앱 시작 시 Supabase에서 도서관 데이터 사전 로드
+  // 앱 시작 시 도서관 정보를 미리 받아 둔다
   useEffect(() => {
     loadLibraries()
   }, [])
 
   const handleFile = async (file: File) => {
-    setError(null)
     setVisible(false)
-
-    if (!file.name.match(/\.(xlsx|xls)$/i)) {
-      setError('올바른 엑셀 파일(.xlsx, .xls)을 업로드해 주세요.')
-      return
-    }
-
-    try {
-      // 파싱 전에 최신 도서관 데이터 로드
-      await loadLibraries()
-      const buffer = await file.arrayBuffer()
-      const parsed = parseExcel(buffer)
-      if (parsed.length === 0) {
-        setError("데이터를 찾을 수 없습니다. '이용자명'과 '서명' 컬럼이 포함된 상호대차 양식인지 확인해 주세요.")
-        return
-      }
-      // 청구기호 순 정렬 (분류번호 오름차순 → 저자기호 ㄱㄴㄷ순)
-      const sorted = sortByCallNumber(parsed)
-      setSortedRecords(sorted)
-      setRecords(sorted)
-      setFilename(file.name)
-      requestAnimationFrame(() => requestAnimationFrame(() => setVisible(true)))
-    } catch {
-      setError('파일을 읽는 중 오류가 발생했습니다. 파일이 손상되지 않았는지 확인해 주세요.')
-    }
+    if (await loans.loadFile(file)) afterNextPaint(() => setVisible(true))
   }
 
   const handleReset = () => {
-    setSortedRecords([])
-    setRecords([])
-    setFilename(null)
+    loans.reset()
     setVisible(false)
-    setError(null)
-    deletedRef.current = null
-    setUndoToast(false)
   }
 
   const handlePrint = () => {
@@ -104,68 +62,20 @@ export default function App() {
     requestAnimationFrame(() => window.print())
   }
 
+  // 관리자가 도서관 정보를 바꾸면 캐시를 비우고 다시 받는다
   const handleAdminUpdate = () => {
-    // 관리자가 도서관 정보를 변경하면 캐시 무효화
     invalidateCache()
     loadLibraries()
   }
 
-  // 청구기호 순으로 되돌리기
-  const handleRestoreSort = () => {
-    setRecords(sortedRecords)
-    deletedRef.current = null
-    setUndoToast(false)
-  }
+  const handleDragStart = (event: DragStartEvent) => setActiveId(String(event.active.id))
 
-  // 카드 삭제 + 실행 취소용 보관
-  const handleDelete = (id: string) => {
-    setRecords((prev) => {
-      const index = prev.findIndex((r) => r.id === id)
-      if (index === -1) return prev
-      deletedRef.current = { record: prev[index], index }
-      return prev.filter((r) => r.id !== id)
-    })
-    setUndoToast(true)
-  }
-
-  // 삭제 실행 취소 — 원래 위치로 복원
-  const handleUndoDelete = () => {
-    const deleted = deletedRef.current
-    if (!deleted) return
-    setRecords((prev) => {
-      const next = [...prev]
-      next.splice(Math.min(deleted.index, next.length), 0, deleted.record)
-      return next
-    })
-    deletedRef.current = null
-    setUndoToast(false)
-  }
-
-  const handleDragStart = (event: DragStartEvent) => {
-    setActiveId(String(event.active.id))
-  }
-
-  // 끼워넣기 재정렬 — 전체 배열 기준(페이지 넘나듦)
-  const handleDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event
+  const handleDragEnd = ({ active, over }: DragEndEvent) => {
     setActiveId(null)
-    if (!over || active.id === over.id) return
-    setRecords((prev) => {
-      const from = prev.findIndex((r) => r.id === active.id)
-      const to = prev.findIndex((r) => r.id === over.id)
-      if (from === -1 || to === -1) return prev
-      return arrayMove(prev, from, to)
-    })
+    if (over && active.id !== over.id) loans.moveRecord(String(active.id), String(over.id))
   }
 
-  const pages: LoanRecord[][] = []
-  for (let i = 0; i < records.length; i += CARDS_PER_PAGE) pages.push(records.slice(i, i + CARDS_PER_PAGE))
-
-  const activeRecord = activeId ? records.find((r) => r.id === activeId) ?? null : null
-  // 편집 여부 — 순서가 원본과 다르거나 개수가 줄었으면 편집됨
-  const isEdited =
-    records.length !== sortedRecords.length ||
-    records.some((r, i) => r.id !== sortedRecords[i]?.id)
+  const activeRecord = activeId ? (loans.records.find((r) => r.id === activeId) ?? null) : null
 
   return (
     <div style={{ backgroundColor: '#F2F4F6', minHeight: '100vh', fontFamily: 'var(--font-sans)' }}>
@@ -173,16 +83,16 @@ export default function App() {
 
       <DropZone
         onFile={handleFile}
-        filename={filename}
-        recordCount={records.length}
-        pageCount={pages.length}
+        filename={loans.filename}
+        recordCount={loans.records.length}
+        pageCount={loans.pages.length}
         onReset={handleReset}
         onPrint={handlePrint}
-        onRestoreSort={handleRestoreSort}
-        canRestoreSort={isEdited}
+        onRestoreSort={loans.restoreSort}
+        canRestoreSort={loans.isEdited}
       />
 
-      {error && <ErrorBanner message={error} />}
+      {loans.error && <ErrorBanner message={loans.error} />}
 
       {/* A4 페이지 영역 */}
       <DndContext
@@ -192,17 +102,20 @@ export default function App() {
         onDragEnd={handleDragEnd}
         onDragCancel={() => setActiveId(null)}
       >
-        <SortableContext items={records.map((r) => r.id)} strategy={rectSortingStrategy}>
-          <div className="flex flex-col items-center gap-8 pb-20 print:gap-0 print:pb-0 print:bg-white" style={{ backgroundColor: '#E5E7EB' }}>
-            {pages.length === 0 && (
+        <SortableContext items={loans.records.map((r) => r.id)} strategy={rectSortingStrategy}>
+          <div
+            className="flex flex-col items-center gap-8 pb-20 print:gap-0 print:pb-0 print:bg-white"
+            style={{ backgroundColor: '#E5E7EB' }}
+          >
+            {loans.pages.length === 0 && (
               <div className="no-print text-center py-20">
                 <p className="font-semibold text-gray-400" style={{ fontSize: '0.95rem' }}>
                   엑셀 파일을 업로드하면 A4 인쇄 카드가 여기에 표시됩니다.
                 </p>
               </div>
             )}
-            {pages.map((pageRecords, pi) => (
-              <A4Page key={pi} records={pageRecords} visible={visible} onDelete={handleDelete} />
+            {loans.pages.map((pageRecords, pi) => (
+              <A4Page key={pi} records={pageRecords} visible={visible} onDelete={loans.deleteRecord} />
             ))}
           </div>
         </SortableContext>
@@ -217,27 +130,24 @@ export default function App() {
         </DragOverlay>
       </DndContext>
 
-      {/* 관리자 PIN 다이얼로그 */}
-      {showPinDialog && (
-        <PinDialog onVerify={verifyPin} onClose={closePinDialog} />
-      )}
+      {/* 관리자 PIN 입력 (Shift 5번) */}
+      {showPinDialog && <PinDialog onVerify={verifyPin} onClose={closePinDialog} />}
 
-      {/* 관리자 패널 */}
-      {isAdmin && adminPin && (
-        <AdminPanel pin={adminPin} onExit={exitAdmin} onUpdate={handleAdminUpdate} />
-      )}
+      {/* 관리자 화면 */}
+      {isAdmin && adminPin && <AdminPanel pin={adminPin} onExit={exitAdmin} onUpdate={handleAdminUpdate} />}
 
-      {/* 플로팅 인쇄 버튼 — 스크롤 내리면 표시 */}
-      <FloatingPrintButton onPrint={handlePrint} show={records.length > 0} />
+      {/* 스크롤을 내리면 나타나는 인쇄 버튼 */}
+      <FloatingPrintButton onPrint={handlePrint} show={loans.records.length > 0} />
 
-      {/* 삭제 실행 취소 토스트 */}
-      {undoToast && (
+      {/* 카드 삭제 실행 취소 */}
+      {loans.canUndoDelete && (
         <Toast
+          key={loans.deleteCount}
           message="카드를 삭제했습니다."
           type="success"
           actionLabel="실행 취소"
-          onAction={handleUndoDelete}
-          onClose={() => setUndoToast(false)}
+          onAction={loans.undoDelete}
+          onClose={loans.dismissUndo}
         />
       )}
     </div>
