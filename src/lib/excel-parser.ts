@@ -1,5 +1,6 @@
 import type { LoanRecord } from '@/types/loan'
 import { normalizeLibraryName } from '@/lib/library-utils'
+import { maskName } from '@/lib/mask-name'
 
 /**
  * 엑셀 파일 버퍼를 파싱하여 LoanRecord 배열로 변환
@@ -57,7 +58,7 @@ export async function parseExcel(buffer: ArrayBuffer): Promise<LoanRecord[]> {
 
     records.push({
       id: `rec-${i}-${records.length}`,
-      이용자명: name,
+      이용자명: maskName(name),
       요청도서관: normalizeLibraryName(rawLibName),
       요청도서관_원본: rawLibName,
       등록번호: idxReg !== -1 ? String(row[idxReg] ?? '').trim() : '',
