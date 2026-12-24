@@ -10,6 +10,25 @@ interface LoanCardProps {
   overlay?: boolean
 }
 
+/** 이름칸 안쪽 너비(px). A4 3열 카드 폭에서 테두리와 좌우 여백을 뺀 값 */
+const NAME_CELL_WIDTH = 236
+
+/** 이름이 한 줄로 칸 안에 들어가도록 글자 크기를 정한다. 짧은 이름은 기본 크기, 긴 이름만 줄인다. */
+function getNameStyle(name: string): React.CSSProperties {
+  const chars = Array.from(name)
+  const baseSize = chars.length > 3 ? 28.8 : 35.2
+  const baseSpacing = chars.length > 3 ? 0.12 : 0.2
+  // 글자별 대략적인 폭(em): 한글·한자 1, 영문 대문자 0.95, 소문자 0.7, 별표·공백 등 0.6
+  const width = chars.reduce(
+    (sum, c) => sum + (/[^\x00-\x7F]/.test(c) ? 1 : /[A-Z]/.test(c) ? 0.95 : /[a-z]/.test(c) ? 0.7 : 0.6),
+    0,
+  )
+  if ((width + chars.length * baseSpacing) * baseSize <= NAME_CELL_WIDTH) {
+    return { fontSize: `${baseSize}px`, letterSpacing: `${baseSpacing}em` }
+  }
+  return { fontSize: `${Math.min(baseSize, NAME_CELL_WIDTH / width).toFixed(1)}px`, letterSpacing: 0 }
+}
+
 export function LoanCard({ record, onDelete, overlay }: LoanCardProps) {
   const bgColor = getLibraryColor(record.요청도서관_원본)
 
@@ -39,7 +58,7 @@ export function LoanCard({ record, onDelete, overlay }: LoanCardProps) {
     <div
       ref={overlay ? undefined : setNodeRef}
       style={style}
-      className="group border-2 border-black flex flex-col"
+      className="group border-2 border-black flex flex-col min-w-0 min-h-0"
       {...(overlay ? {} : attributes)}
       {...(overlay ? {} : listeners)}
     >
@@ -65,10 +84,10 @@ export function LoanCard({ record, onDelete, overlay }: LoanCardProps) {
       )}
 
       {/* Row 1: 이용자명 */}
-      <div className="border-b-2 border-black flex items-center justify-center flex-shrink-0" style={{ flex: 2.4, minHeight: 0, paddingTop: '0.3rem' }}>
+      <div className="border-b-2 border-black flex items-center justify-center flex-shrink-0" style={{ flex: 2.4, minHeight: 0, paddingTop: '0.3rem', overflow: 'hidden' }}>
         <span
-          className="font-black text-center leading-tight"
-          style={{ fontSize: record.이용자명.length > 3 ? '1.8rem' : '2.2rem', letterSpacing: record.이용자명.length > 3 ? '0.12em' : '0.2em' }}
+          className="font-black text-center leading-tight whitespace-nowrap"
+          style={getNameStyle(record.이용자명)}
         >
           {record.이용자명}
         </span>
