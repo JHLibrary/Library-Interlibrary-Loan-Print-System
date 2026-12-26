@@ -1,6 +1,6 @@
 import type { LoanRecord } from '@/types/loan'
 import { normalizeLibraryName } from '@/lib/library-utils'
-import { maskName } from '@/lib/mask-name'
+import { formatUserLabel } from '@/lib/mask-name'
 
 /**
  * 엑셀 파일 버퍼를 파싱하여 LoanRecord 배열로 변환
@@ -31,6 +31,7 @@ export async function parseExcel(buffer: ArrayBuffer): Promise<LoanRecord[]> {
 
   // 유연한 컬럼 매칭 — 여러 변형을 지원
   const idxName = findColumn(headers, ['이용자명', '이용자성명', '이용자 명', '예약자', '신청자', '대출자'])
+  const idxMember = findColumn(headers, ['회원번호', '이용자번호', '대출자번호', '회원증번호'])
   const idxReqLib = findColumn(headers, ['요청도서관', '요청 도서관', '신청도서관', '수령도서관'])
   const idxReg = findColumn(headers, ['등록번호', '등록 번호', '자료등록번호'])
   const idxRoom = findColumn(headers, ['자료실', '소장위치', '배가위치', '서고'])
@@ -52,13 +53,14 @@ export async function parseExcel(buffer: ArrayBuffer): Promise<LoanRecord[]> {
     if (!name && !title) continue
 
     const rawLibName = idxReqLib !== -1 ? String(row[idxReqLib] ?? '').trim() : ''
+    const memberNo = idxMember !== -1 ? String(row[idxMember] ?? '').trim() : ''
     const note = idxNote !== -1 ? String(row[idxNote] ?? '').trim() : ''
     // "예약전환" 문구가 포함되면 예약전환 건으로 표시 ([예약전환], 예약전환 등 모두 대응)
     const isReservationTransfer = note.replace(/[[\]\s]/g, '').includes('예약전환')
 
     records.push({
       id: `rec-${i}-${records.length}`,
-      이용자명: maskName(name),
+      이용자명: formatUserLabel(name, memberNo, rawLibName),
       요청도서관: normalizeLibraryName(rawLibName),
       요청도서관_원본: rawLibName,
       등록번호: idxReg !== -1 ? String(row[idxReg] ?? '').trim() : '',
